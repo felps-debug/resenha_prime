@@ -1,5 +1,55 @@
 [
   {
+    "versao": "3.2",
+    "data": "2026-12-17",
+    "titulo": "Call no estilo Discord, menções chamativas e editor de foto",
+    "itens": [
+      "Canais de voz com quem está em cada um listado embaixo, e o canal em que você está fica verde",
+      "Você aparece no canal no instante do clique, e quem entra, sai ou troca de canal aparece pra todo mundo na hora",
+      "Borda verde de quem fala sem atraso: agora é medida no seu próprio aparelho",
+      "Trocar de call pede confirmação, com a opção \"Não perguntar de novo\"",
+      "Transmitir tela com áudio sem devolver a voz da galera: quem assiste ouve o vídeo, não a própria voz",
+      "Barra da call numa peça só, com o botão de sair em vermelho",
+      "Quando alguém te marca, aparece um aviso grande na tela, o canal ganha um contador vermelho e a aba pisca",
+      "Bolinha de mensagem nova em cada canal de texto, não só no servidor",
+      "Editor de foto no perfil, no banner e no ícone do servidor: arraste, aumente, estique e gire antes de salvar",
+      "Aparência com 7 estilos de fundo (Grafite, Breu, Névoa, Ardósia, Café, Oliva e Ameixa) e cores de destaque discretas",
+      "Configurações do app e do servidor abrem em pop-up",
+      "Trocar de servidor ficou instantâneo: membros, canais e quem está na call aparecem na hora",
+      "Pop-up de novidades ao entrar, quando sair versão nova"
+    ]
+  },
+  {
+    "versao": "3.1",
+    "data": "2026-11-28",
+    "titulo": "Call no celular e ajustes de som",
+    "itens": [
+      "No celular, o áudio da call continua com o navegador minimizado e a barra de controles cabe na tela",
+      "Música e Assistir junto no celular: botão para liberar o som e player tocável",
+      "Volume da música silencia de verdade no zero; no iPhone vira botão Silenciar/Ligar som",
+      "Transmitir tela: o som do vídeo chega para quem assiste",
+      "Supressão de ruído não fica presa no modo do navegador",
+      "Quem fica sozinho na call por 5 minutos sai automaticamente"
+    ]
+  },
+  {
+    "versao": "3.0",
+    "data": "2026-11-24",
+    "titulo": "Resenha novo",
+    "itens": [
+      "Visual novo, com tema claro e escuro",
+      "Canais de texto e de voz: cada canal de voz é uma call separada",
+      "Call com quadros fixáveis e layouts (destaque, lado a lado, câmera flutuante)",
+      "Música da call, Assistir junto e o DJ Resenha (comandos m!)",
+      "Loja com zoeiras (jogar água, chicotada), efeitos de tela, entrada, soundboard, voz zoada, moldura e vaquinha",
+      "Explorar salas com busca e categorias, e modelos de sala",
+      "Configurações da sala: canais, cargos, membros, convites e banidos",
+      "Supressão de ruído forte no microfone, com teste",
+      "Botão direito numa pessoa abre o menu dela; DMs com o perfil ao lado",
+      "Pop-up de Transmitir tela com tipo de tela, qualidade e som"
+    ]
+  },
+  {
     "versao": "2.4",
     "data": "2026-11-02",
     "titulo": "Bot Sorteador",

@@ -1383,17 +1383,49 @@ function saveNotifPrefs(p) { localStorage.setItem(NOTIF_KEY, JSON.stringify(p));
 function seeingRoom(roomId) {
   return current && current.id === roomId && view === 'chat' && document.visibilityState === 'visible' && document.hasFocus();
 }
-function addUnread(roomId, mention) {
-  const u = unread.get(roomId) || { n: 0, mentions: 0 };
+// Não lidas por canal ('sala:canal'); `unread` guarda a soma de cada sala (bolinha e contador no rail)
+const chUnread = new Map();
+const chKey = (roomId, chId) => roomId + ':' + (chId || '');
+function recomputeRoomUnread(roomId) {
+  let n = 0, mentions = 0;
+  for (const [k, u] of chUnread) if (k.startsWith(roomId + ':')) { n += u.n; mentions += u.mentions; }
+  if (n) unread.set(roomId, { n, mentions }); else unread.delete(roomId);
+}
+function addUnread(roomId, mention, chId = null) {
+  const k = chKey(roomId, chId);
+  const u = chUnread.get(k) || { n: 0, mentions: 0 };
   u.n += 1;
   if (mention) u.mentions += 1;
-  unread.set(roomId, u);
+  chUnread.set(k, u);
+  recomputeRoomUnread(roomId);
   renderUnread();
 }
-function clearUnread(roomId) {
-  if (!roomId || !unread.has(roomId)) return;
-  unread.delete(roomId);
+// Sem chId: na sala aberta limpa só o canal que estou vendo; em outra sala, limpa tudo dela
+function clearUnread(roomId, chId) {
+  if (!roomId) return;
+  const target = chId !== undefined ? chId : (current && current.id === roomId ? (channel ? channel.id : null) : undefined);
+  let changed = false;
+  if (target === undefined) { for (const k of [...chUnread.keys()]) if (k.startsWith(roomId + ':')) { chUnread.delete(k); changed = true; } }
+  else changed = chUnread.delete(chKey(roomId, target));
+  if (!changed) return;
+  recomputeRoomUnread(roomId);
   renderUnread();
+}
+// Bolinha e contador de menções em cada canal de texto da sala aberta
+function paintChannelUnread() {
+  if (!current) return;
+  const paint = (el, u) => {
+    if (!el) return;
+    el.classList.toggle('unread', Boolean(u && u.n));
+    el.classList.toggle('has-mention', Boolean(u && u.mentions));
+    let pill = el.querySelector('.ch-mention');
+    if (u && u.mentions) {
+      if (!pill) { pill = h('span', { class: 'ch-mention' }); el.append(pill); }
+      pill.textContent = u.mentions > 99 ? '99+' : '@' + u.mentions;
+    } else if (pill) pill.remove();
+  };
+  paint($('ch-chat'), chUnread.get(chKey(current.id, null)));
+  for (const b of document.querySelectorAll('#text-channels [data-channel]')) paint(b, chUnread.get(chKey(current.id, b.dataset.channel)));
 }
 function renderUnread() {
   let mentions = 0, any = false;
@@ -1404,8 +1436,7 @@ function renderUnread() {
   }
   document.title = (mentions ? `(${mentions}) ` : any ? '• ' : '') + 'Resenha';
   renderRail();
-  const u = current && unread.get(current.id);
-  $('ch-chat').classList.toggle('unread', Boolean(u && u.n));
+  paintChannelUnread();
 }
 
 async function onIncoming(m) {
@@ -1422,9 +1453,10 @@ async function onIncoming(m) {
   if (m.user_id === me.id) return;
   const mention = mentionsMe(m.content) || isDm(findChat(m.room_id));
   const seeing = seeingRoom(m.room_id) && (m.channel_id || null) === (channel ? channel.id : null);
-  if (!seeing) addUnread(m.room_id, mention);
+  if (!seeing) addUnread(m.room_id, mention, m.channel_id || null);
   await ensureNames([m.user_id]);
   notifyMessage(m, mention, seeing);
+  if (mention && !seeing && myStatus !== 'dnd') showMentionPop(m);
 }
 
 function notifyMessage(m, mention, seeing) {
@@ -1445,6 +1477,55 @@ function notifyMessage(m, mention, seeing) {
       n.onclick = () => { window.focus(); openRoom(m.room_id).then(() => setView('chat')); n.close(); };
     } catch (_) {}
   }
+}
+
+// ---------- Aviso de menção dentro do app (chamativo) ----------
+let titleBlink = null;
+function blinkTitle(text) {
+  if (titleBlink || !document.hidden) return;
+  let on = false;
+  titleBlink = setInterval(() => {
+    if (!document.hidden) { clearInterval(titleBlink); titleBlink = null; renderUnread(); return; }
+    on = !on;
+    document.title = on ? text : (document.title.startsWith('(') ? document.title : 'Resenha');
+    if (!on) renderUnread();
+  }, 1100);
+}
+function showMentionPop(m) {
+  const chat = findChat(m.room_id);
+  if (!chat) return;
+  const who = names.get(m.user_id) || 'Alguém';
+  const dm = isDm(chat);
+  const ch = !dm && m.channel_id ? (current && current.id === m.room_id ? channels.find((c) => c.id === m.channel_id) : null) : null;
+  const where = dm ? (chat.kind === 'group' ? dmTitle(chat) : 'mensagem direta') : `${chat.name} · #${ch ? ch.name : (m.channel_id ? 'canal' : 'chat')}`;
+  const body = m.content ? plainText(m.content).slice(0, 160) : '📷 Imagem';
+  let layer = $('mention-layer');
+  if (!layer) { layer = h('div', { id: 'mention-layer', class: 'mention-layer', 'aria-live': 'polite' }); document.body.append(layer); }
+  while (layer.children.length >= 3) layer.firstChild.remove();
+  const close = h('button', { class: 'mp-x', 'aria-label': 'Fechar aviso', html: ICON.close });
+  const card = h('div', { class: 'mention-pop', role: 'button', tabindex: '0' },
+    avatarOf(m.user_id, who, 'lg'),
+    h('div', { class: 'mp-text' },
+      h('div', { class: 'mp-title' }, h('b', null, who), dm ? ' te mandou mensagem' : ' te marcou'),
+      h('div', { class: 'mp-where' }, where),
+      h('div', { class: 'mp-body' }, body)),
+    close);
+  let timer = setTimeout(() => dismiss(), 9000);
+  const dismiss = () => { clearTimeout(timer); card.classList.add('out'); setTimeout(() => card.remove(), 260); };
+  card.addEventListener('mouseenter', () => clearTimeout(timer));
+  card.addEventListener('mouseleave', () => { timer = setTimeout(() => dismiss(), 4000); });
+  close.addEventListener('click', (e) => { e.stopPropagation(); dismiss(); });
+  const open = async () => {
+    dismiss();
+    window.focus();
+    await openRoom(m.room_id);
+    if (!dm && m.channel_id) { const c = channels.find((x) => x.id === m.channel_id); if (c) await selectTextChannel(c); }
+    else setView('chat');
+  };
+  card.addEventListener('click', open);
+  card.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+  layer.append(card);
+  blinkTitle(`🔔 ${who} te marcou`);
 }
 
 window.addEventListener('focus', () => { if (current && view === 'chat') clearUnread(current.id); });
@@ -2422,6 +2503,37 @@ async function loadUpdates() {
   const latest = updates[0] && updates[0].versao;
   const seen = localStorage.getItem('resenha:versao-vista');
   $('updates-badge').hidden = !latest || seen === latest;
+  // espera a sala inicial terminar de abrir (senão ela troca a tela de volta pro chat por cima do "Ver todas")
+  if (latest && seen !== latest) setTimeout(() => showUpdatesPopup(seen), 2500);
+}
+
+// Pop-up ao entrar quando saiu versão nova desde a última visita (fecha e não aparece de novo até a próxima)
+let updatesPopupShown = false;
+function showUpdatesPopup(seen) {
+  if (updatesPopupShown || !updates.length) return;
+  if (!current) { setTimeout(() => showUpdatesPopup(seen), 1500); return; }
+  if (document.querySelector('#modal-layer .modal-bg') || document.querySelector('.cfg-wrap, .pe-bg')) { setTimeout(() => showUpdatesPopup(seen), 4000); return; }
+  updatesPopupShown = true;
+  const idx = seen ? updates.findIndex((u) => u.versao === seen) : -1;
+  const fresh = updates.slice(0, idx > 0 ? Math.min(idx, 4) : 1); // quem nunca viu nenhuma: só a mais recente
+  const markSeen = () => {
+    localStorage.setItem('resenha:versao-vista', updates[0].versao);
+    $('updates-badge').hidden = true;
+  };
+  const body = h('div', { class: 'upd-pop' },
+    h('p', { class: 'upd-pop-lead' }, fresh.length > 1 ? `Saíram ${fresh.length} atualizações desde a sua última visita.` : 'Saiu atualização desde a sua última visita.'),
+    ...fresh.map((u) => h('section', { class: 'upd-pop-item' },
+      h('div', { class: 'update-meta' }, h('span', { class: 'update-version' }, 'v' + u.versao),
+        h('span', { class: 'update-date' }, new Date(u.data + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'long' }))),
+      h('h3', null, u.titulo),
+      h('ul', null, u.itens.slice(0, 6).map((t) => h('li', null, t))),
+      u.itens.length > 6 ? h('p', { class: 'upd-more' }, `+ ${u.itens.length - 6} novidades no canal de atualizações`) : null)));
+  const all = h('button', { class: 'btn secondary' }, 'Ver todas');
+  const ok = h('button', { class: 'btn primary' }, 'Bora!');
+  const box = openModal({ title: '🎉 Novidades no Resenha', body, actions: [all, ok], wide: true });
+  ok.addEventListener('click', () => { markSeen(); closeModal(); });
+  all.addEventListener('click', () => { markSeen(); closeModal(); setView('updates'); });
+  new MutationObserver((_, obs) => { if (!box.isConnected) { obs.disconnect(); markSeen(); } }).observe($('modal-layer'), { childList: true });
 }
 
 function renderUpdates() {
@@ -2520,6 +2632,7 @@ function renderChannels() {
   }));
   paintVoicePeople();
   paintChannelActive();
+  paintChannelUnread();
   if (newChannelId) { const id = newChannelId; setTimeout(() => { if (newChannelId === id) { newChannelId = null; for (const b of document.querySelectorAll('.ch-new')) b.classList.remove('ch-new'); } }, 2400); }
 }
 
