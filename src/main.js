@@ -5,6 +5,7 @@ import {
   field, linkify, fmtTime, STATUS, statusDot, setBeepsMuted, beep, initRipple, setupThemeToggle, fxHook
 } from './ui.js';
 import { prepareImage, prepareChatImage, storagePath } from './profile.js';
+import { editPhoto } from './photo-editor.js';
 import { openEmojiPicker } from './emoji.js';
 import { badgeIcon, badgeRow, RARITY_LABEL } from './badges.js';
 import { COMMANDS, parseCommand, resultCard, BOT_ICON } from './draw.js';
@@ -16,7 +17,7 @@ import { canZoeira } from './zoeira-rules.js';
 import { initMusic, musicJoin, musicLeave, mountMusicPanel, setPanelOpen, setPanelView, setModerator, parseMusic, runChatCommand, musicCard, MUSIC_COMMANDS, onMusic, setMusicHooks, refreshMusicPanel } from './music.js';
 import { moveFocus } from './focus-navigation.js';
 import {
-  call, joinCall, leaveCall, toggleMic, setDeafened, toggleCam, toggleScreen, participants, renderStage, togglePin,
+  call, joinCall, prewarmCall, leaveCall, toggleMic, setDeafened, toggleCam, toggleScreen, participants, renderStage, togglePin,
   getVolume, setVolume, loadSettings, saveSettings, switchDevice, applyAudioFilters, listDevices, sendZoeira, setVoiceEffect, applyMicChain
 } from './call.js';
 
@@ -299,6 +300,7 @@ async function startApp() {
     refreshMusicPanel();
   });
   call.avatarUrl = (id) => (profs.get(id) || {}).avatar_url || null;
+  call.nameFor = (id) => (me && id === me.id ? me.display_name : names.get(id) || (profs.get(id) || {}).display_name || null);
   call.onPersonClick = (tile, id) => memberMenu(tile, id);
   wireStatic();
   subscribeMe();
@@ -373,6 +375,7 @@ function startPresence() {
       presenceState = presenceChannel.presenceState();
       renderMembers();
       renderCallList();
+      if (channels.length) renderChannels();
     })
     .subscribe((st) => { if (st === 'SUBSCRIBED') publishPresence(); });
 
@@ -390,11 +393,47 @@ function startPresence() {
   }, 30000);
 }
 
+// Em qual call eu estou, avisado pela presença ao vivo: os outros veem entrar/sair/trocar na hora,
+// sem esperar a busca na LiveKit. Só ids (sala e canal), nada de nome.
+function myVoice() {
+  if (call.room && call.roomId) return { room: call.roomId, ch: call.channelId || null };
+  if (call.connecting && call.pending) return { room: call.pending.roomId, ch: call.pending.channelId || null };
+  return null;
+}
+// Estou entrando neste canal agora (conexão em andamento): já apareço nele, como no Discord
+function pendingHere(chId) {
+  return Boolean(call.connecting && call.pending && current && call.pending.roomId === current.id && (call.pending.channelId || null) === (chId || null));
+}
+const meAsPerson = () => ({ identity: me.id, name: me.display_name });
+let lastVoiceKey = 'none';
+function syncVoicePresence() {
+  const v = myVoice();
+  const key = v ? v.room + ':' + (v.ch || '') : 'none';
+  if (key === lastVoiceKey) return;
+  lastVoiceKey = key;
+  publishPresence();
+}
+// Junta o que a LiveKit disse com a presença: quem manda a presença com "voice" tem a palavra final
+// (aparece na hora onde está e some na hora de onde saiu). Quem não manda (invisível, versão antiga) fica como a LiveKit disse.
+function mergeVoice(list, roomId, chId) {
+  const here = (v) => v && v.room === roomId && (v.ch || null) === (chId || null);
+  const out = new Map();
+  for (const p of list || []) {
+    const entries = presenceState[p.identity] || [];
+    if (entries.some((e) => e && 'voice' in e) && !entries.some((e) => e && here(e.voice))) continue;
+    out.set(p.identity, p);
+  }
+  for (const [id, entries] of Object.entries(presenceState)) {
+    if (!out.has(id) && (entries || []).some((e) => e && here(e.voice))) out.set(id, { identity: id, name: names.get(id) || (profs.get(id) || {}).display_name || 'Alguém' });
+  }
+  return [...out.values()];
+}
+
 async function publishPresence() {
   if (!presenceChannel) return;
   try {
     if (myStatus === 'invisible') await presenceChannel.untrack();
-    else await presenceChannel.track({ status: shownStatus(), at: Date.now() });
+    else await presenceChannel.track({ status: shownStatus(), at: Date.now(), voice: myVoice() });
   } catch (_) {}
 }
 
@@ -807,7 +846,7 @@ function paintCallTools() {
   let sb_ = $('sb-btn'), vz = $('voice-btn');
   const ensure = (id, label, html, onClick) => {
     let b = $(id);
-    if (!b) { b = h('button', { class: 'round', id, 'aria-label': label, title: label, html }); b.addEventListener('click', onClick); $('screen-btn-2').after(b); }
+    if (!b) { b = h('button', { class: 'round', id, 'aria-label': label, title: label, html }); b.addEventListener('click', onClick); $('sb-acts').prepend(b); }
     return b;
   };
   sb_ = ensure('sb-btn', 'Soundboard', '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a9 9 0 0 1 0 12"/></svg>', () => soundboardMenu($('sb-btn')));
@@ -959,15 +998,19 @@ async function openRoom(id) {
   const r = findChat(id);
   if (!r) return;
   const revision = ++roomRevision;
+  let snap = null;
   if (!current || current.id !== id) {
     const input = $('chat-input');
     if (current) {
+      saveRoomSnap();
       textDrafts.set(channelKey(current.id, channel), input.value || '');
       members = []; roles = []; callPreview = []; oldestId = null; lastMsg = null;
       $('members-panel').replaceChildren();
       $('messages').replaceChildren(h('div', { class: 'empty-chat' }, 'Carregando mensagens…'));
     }
     channel = null; channels = []; voicePeople = {};
+    snap = getRoomSnap(id);
+    if (snap) ({ members, roles, channels, voicePeople, callPreview } = snap);
     input.value = textDrafts.get(id) || '';
     switchImageDraft(current && current.id, id);
   }
@@ -987,15 +1030,57 @@ async function openRoom(id) {
   renderRail();
   renderDmList();
   setView(call.room && call.roomId === id ? 'call' : 'chat');
+  if (snap) { renderMembers(); renderChannels(); renderCallList(); }
+  // quem está nas calls já começa a ser buscado junto, sem esperar mensagens e membros
+  startPreviewPolling();
+  if (!dm && typeof prewarmVoice === 'function') prewarmVoice(id);
   await Promise.all([loadMembers(), loadMessages(true), loadChannels()]);
   if (!current || current.id !== id || roomRevision !== revision) return;
   renderChannels();
+  saveRoomSnap();
   subscribeRoom(id);
   shopRoom(dm ? null : id);
   loadPins(id);
   if (cfg.shopReady) loadRoomBanner(id);
-  startPreviewPolling();
   onCallChange();
+}
+
+// Último estado conhecido de cada sala: ao voltar nela, membros, canais e quem está na call
+// aparecem na hora (sem a lista sumir) e são atualizados por trás.
+// Fica também no localStorage (por conta), para valer depois de recarregar a página.
+const roomSnaps = new Map();
+const SNAP_MAX = 30;
+const SNAP_CALL_TTL = 2 * 60 * 1000; // quem está na call só vale por 2 min; depois espera a busca nova
+let snapsLoaded = false;
+let snapSaveTimer = null;
+const snapKey = () => 'resenha:salas-cache:' + (typeof me !== 'undefined' && me && me.id ? me.id : 'anon');
+function loadRoomSnaps() {
+  if (snapsLoaded) return;
+  snapsLoaded = true;
+  try {
+    const saved = JSON.parse(localStorage.getItem(snapKey()) || '[]');
+    if (Array.isArray(saved)) for (const [id, snap] of saved) if (id && snap) roomSnaps.set(id, snap);
+  } catch (_) {}
+}
+function getRoomSnap(id) {
+  loadRoomSnaps();
+  const snap = roomSnaps.get(id);
+  if (!snap) return null;
+  const fresh = Date.now() - (snap.at || 0) < SNAP_CALL_TTL;
+  return { members: snap.members || [], roles: snap.roles || [], channels: snap.channels || [], voicePeople: fresh ? snap.voicePeople || {} : {}, callPreview: fresh ? snap.callPreview || [] : [] };
+}
+function saveRoomSnap() {
+  if (!current || isDm(current)) return;
+  loadRoomSnaps();
+  roomSnaps.delete(current.id); // reinsere no fim: as mais recentes ficam
+  roomSnaps.set(current.id, { members, roles, channels, voicePeople, callPreview, at: Date.now() });
+  while (roomSnaps.size > SNAP_MAX) roomSnaps.delete(roomSnaps.keys().next().value);
+  try {
+    clearTimeout(snapSaveTimer);
+    snapSaveTimer = setTimeout(() => {
+      try { localStorage.setItem(snapKey(), JSON.stringify([...roomSnaps])); } catch (_) {}
+    }, 800);
+  } catch (_) {}
 }
 
 async function loadMembers() {
@@ -2391,12 +2476,13 @@ async function loadChannels() {
 function paintChannelActive() {
   $('ch-chat').classList.toggle('active', view === 'chat' && !channel);
   for (const b of document.querySelectorAll('#text-channels [data-channel]')) b.classList.toggle('active', view === 'chat' && channel && b.dataset.channel === channel.id);
-  for (const b of document.querySelectorAll('#voice-channels [data-channel]')) b.classList.toggle('active', Boolean(call.room && call.roomId === (current && current.id) && call.channelId === b.dataset.channel));
+  for (const b of document.querySelectorAll('#voice-channels [data-channel]')) b.classList.toggle('active', Boolean((call.room && call.roomId === (current && current.id) && call.channelId === b.dataset.channel) || pendingHere(b.dataset.channel)));
 }
 
 function channelPeople(c) {
   if (call.room && current && call.roomId === current.id && call.channelId === c.id) return participants().map((p) => ({ identity: p.identity, name: p.name }));
-  return voicePeople[c.id] || [];
+  const list = othersOnly(mergeVoice(voicePeople[c.id], current && current.id, c.id));
+  return pendingHere(c.id) ? [meAsPerson(), ...list.filter((p) => p.identity !== me.id)] : list;
 }
 
 function renderChannels() {
@@ -2422,11 +2508,17 @@ function renderChannels() {
     () => selectTextChannel(c))));
   $('voice-channels').replaceChildren(...channels.filter((c) => c.kind === 'voice').map((c) => {
     const people = channelPeople(c);
-    return row(c,
+    const block = h('div', { class: 'vc-block' }, row(c,
       [h('span', { class: 'ch-ico', html: SPEAKER }), h('span', { class: 'ch-name' }, c.name), c.is_private ? h('span', { class: 'ch-lock', html: HASH_LOCK, title: 'Canal privado' }) : null,
-        h('span', { class: 'ch-count' + (people.length ? ' on' : '') }, people.length ? String(people.length) : 'vazio')],
-      () => (call.room && call.roomId === current.id && call.channelId === c.id ? setView('call') : enterCall(c)));
+        h('span', { class: 'ch-count' + (people.length ? ' on' : '') }, people.length ? String(people.length) : '')],
+      async () => {
+        if (call.room && call.roomId === current.id && call.channelId === c.id) { setView('call'); return; }
+        if (await confirmCallSwitch(c.name)) enterCall(c);
+      }), h('ul', { class: 'call-list vc-people', 'data-vc': c.id }));
+    block.addEventListener('pointerenter', () => prewarmVoice(current && current.id, c.id), { once: true });
+    return block;
   }));
+  paintVoicePeople();
   paintChannelActive();
   if (newChannelId) { const id = newChannelId; setTimeout(() => { if (newChannelId === id) { newChannelId = null; for (const b of document.querySelectorAll('.ch-new')) b.classList.remove('ch-new'); } }, 2400); }
 }
@@ -2749,11 +2841,12 @@ function startPreviewPolling() {
         callPreview = inDefault ? [] : (out.participants || []);
         voicePeople = out.channels || {};
         renderCallList(); renderCallEmpty(); renderChannels();
+        saveRoomSnap();
       }
     } catch (_) {}
   };
   tick();
-  previewTimer = setInterval(tick, 15000);
+  previewTimer = setInterval(tick, 8000);
 }
 
 // Card "Call da sala" na lateral: fica vivo (feixe de luz) quando tem gente
@@ -2765,13 +2858,53 @@ function renderCallCard() {
   $('voice-cat').hidden = !current || mode === 'dms';
   if (!current) { card.classList.remove('live'); join.hidden = true; return; }
   const inThis = Boolean(call.room && call.roomId === current.id && !call.channelId);
-  const count = inThis ? participants().length : callPreview.length;
+  const preview = othersOnly(mergeVoice(callPreview, current.id, null));
+  const count = inThis ? participants().length : preview.length + (pendingHere(null) && !preview.some((p) => p.identity === me.id) ? 1 : 0);
   card.classList.toggle('live', count > 0);
   const dm = isDm(current);
-  $('call-card-title').textContent = count > 0 ? `${dm ? 'Ligação rolando' : 'Call rolando'} · ${count}` : dm ? 'Ligação' : 'Call da sala';
-  join.hidden = inThis || !cfg.livekitReady;
+  // Em sala, a "Call da sala" é só mais um canal de voz da lista (estilo Discord): sem card, sem botão
+  card.classList.toggle('as-channel', !dm);
+  card.classList.toggle('connected', !dm && (inThis || pendingHere(null)));
+  card.classList.toggle('elsewhere', dm && Boolean(call.room && !inThis));
+  $('call-card-title').textContent = dm ? (count > 0 ? `Ligação rolando · ${count}` : 'Ligação') : 'Call da sala';
+  $('call-card-count').textContent = !dm && count > 0 ? String(count) : '';
+  $('call-card-count').classList.toggle('on', count > 0);
+  join.hidden = !dm || inThis || !cfg.livekitReady;
   join.disabled = call.connecting;
-  join.lastChild.textContent = call.connecting ? ' Conectando…' : call.room ? ' Trocar pra esta call' : dm ? (count > 0 ? ' Entrar na ligação' : ' Ligar') : ' Entrar na call';
+  join.lastChild.textContent = call.connecting ? ' Conectando…' : call.room ? ' Trocar pra cá' : dm ? (count > 0 ? ' Entrar na ligação' : ' Ligar') : ' Entrar na call';
+}
+
+function liveCallLi(x) {
+  const li = h('li', { 'data-identity': x.identity, class: x.speaking ? 'speaking' : '' },
+    avatarOf(x.identity, callName(x), 'sm ring'),
+    h('span', { class: 'name', style: { color: nameColor(members.find((m) => m.user_id === x.identity)) || '' } }, callName(x)),
+    h('span', { class: 'badges' },
+      x.screen && !x.screen.isMuted ? h('span', { class: 'live-badge' }, 'AO VIVO') : null,
+      x.camera && !x.camera.isMuted ? h('span', { html: ICON.smallCam, style: { display: 'inline-flex' } }) : null,
+      x.muted ? h('span', { html: ICON.smallMicOff, style: { display: 'inline-flex' } }) : null,
+      x.deafened ? h('span', { html: ICON.smallHeadOff, style: { display: 'inline-flex' } }) : null));
+  if (!x.local) {
+    li.style.cursor = 'pointer';
+    li.addEventListener('click', () => memberMenu(li, x.identity));
+  }
+  return li;
+}
+// Eu não posso estar em duas calls: se estou conectado, tiro meu nome das prévias de outros canais
+// (a LiveKit demora uns segundos para soltar quem trocou de canal ou recarregou a página).
+const othersOnly = (list) => (call.room && me ? (list || []).filter((p) => p.identity !== me.id) : (list || []));
+// Nome de quem está na call: a LiveKit às vezes ainda não tem o nome (aparecia "Alguém")
+const callName = (x) => (x.local && me ? me.display_name : (x.name && x.name !== 'Alguém' ? x.name : names.get(x.identity) || (profs.get(x.identity) || {}).display_name || 'Alguém'));
+const previewCallLi = (p) => h('li', null, avatarOf(p.identity, callName(p), 'sm'), h('span', { class: 'name' }, callName(p)));
+
+// Quem está em cada canal de voz aparece embaixo dele, como no Discord
+function paintVoicePeople() {
+  for (const ul of document.querySelectorAll('#voice-channels .vc-people')) {
+    const id = ul.dataset.vc;
+    const connected = Boolean(call.room && current && call.roomId === current.id && call.channelId === id);
+    let list = connected ? participants() : othersOnly(mergeVoice(voicePeople[id], current && current.id, id));
+    if (!connected && pendingHere(id)) list = [meAsPerson(), ...list.filter((p) => p.identity !== me.id)];
+    ul.replaceChildren(...list.map((x) => (connected ? liveCallLi(x) : previewCallLi(x))));
+  }
 }
 
 function renderCallList() {
@@ -2779,29 +2912,46 @@ function renderCallList() {
   ul.innerHTML = '';
   renderCallCard();
   updateMemberActivity();
+  paintVoicePeople();
   if (!current) return;
   const inThis = call.room && call.roomId === current.id && !call.channelId;
-  if (inThis) {
-    for (const x of participants()) {
-      const li = h('li', { 'data-identity': x.identity, class: x.speaking ? 'speaking' : '' },
-        avatarOf(x.identity, x.name, 'sm ring'),
-        h('span', { class: 'name', style: { color: nameColor(members.find((m) => m.user_id === x.identity)) || '' } }, x.name),
-        h('span', { class: 'badges' },
-          x.screen && !x.screen.isMuted ? h('span', { class: 'live-badge' }, 'AO VIVO') : null,
-          x.camera && !x.camera.isMuted ? h('span', { html: ICON.smallCam, style: { display: 'inline-flex' } }) : null,
-          x.muted ? h('span', { html: ICON.smallMicOff, style: { display: 'inline-flex' } }) : null,
-          x.deafened ? h('span', { html: ICON.smallHeadOff, style: { display: 'inline-flex' } }) : null));
-      if (!x.local) {
-        li.style.cursor = 'pointer';
-        li.addEventListener('click', () => memberMenu(li, x.identity));
-      }
-      ul.append(li);
-    }
-  } else {
-    for (const p of callPreview) {
-      ul.append(h('li', null, avatarOf(p.identity, p.name, 'sm'), h('span', { class: 'name' }, p.name)));
-    }
+  if (inThis) for (const x of participants()) ul.append(liveCallLi(x));
+  else {
+    const list = othersOnly(mergeVoice(callPreview, current.id, null));
+    if (pendingHere(null)) ul.append(previewCallLi(meAsPerson()));
+    for (const p of list) if (!(pendingHere(null) && p.identity === me.id)) ul.append(previewCallLi(p));
   }
+}
+
+// Trocar de uma call para outra pede confirmação (com "não perguntar de novo")
+function confirmCallSwitch(targetName) {
+  if (!call.room || localStorage.getItem('resenha:switch-no-ask') === '1') return Promise.resolve(true);
+  const from = (call.channelName || 'Call da sala') + (current && call.roomId !== current.id ? ` (${call.serverName || call.roomName})` : '');
+  return new Promise((resolve) => {
+    let done = false;
+    const skip = h('input', { type: 'checkbox' });
+    const ok = h('button', { class: 'btn primary' }, 'Trocar');
+    const cancel = h('button', { class: 'btn secondary' }, 'Cancelar');
+    const box = openModal({
+      title: 'Trocar de call?',
+      body: h('div', null,
+        h('p', { class: 'muted', style: { margin: '0 0 14px' } }, 'Você está em ', h('b', null, from), '. Quer mesmo mudar para ', h('b', null, targetName), '?'),
+        h('label', { class: 'switch-skip' }, skip, h('span', null, 'Não perguntar de novo'))),
+      actions: [cancel, ok]
+    });
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      if (v && skip.checked) localStorage.setItem('resenha:switch-no-ask', '1');
+      closeModal();
+      resolve(v);
+    };
+    ok.addEventListener('click', () => finish(true));
+    cancel.addEventListener('click', () => finish(false));
+    // fechar no X, no fundo ou no Esc conta como cancelar
+    new MutationObserver((_, obs) => { if (!box.isConnected) { obs.disconnect(); finish(false); } }).observe($('modal-layer'), { childList: true });
+    ok.focus();
+  });
 }
 
 function renderCallEmpty() {
@@ -2832,6 +2982,7 @@ function setBtn(el, on, iconOn, iconOff, labelOn, labelOff) {
 }
 
 function onCallChange() {
+  if (typeof syncVoicePresence === 'function') syncVoicePresence(); // (o teste roda onCallChange isolado)
   // Controles do painel do usuário
   setBtn($('mic-btn'), !call.muted, ICON.mic, ICON.micOff, 'Desativar microfone', 'Ativar microfone');
   $('mic-btn').classList.toggle('off', call.muted);
@@ -2902,11 +3053,30 @@ function moveStageFocus(direction) {
   renderStage();
 }
 
+// Tokens da call ficam guardados por canal (valem 6 h no servidor; reaproveito por 30 min).
+// Entrar de novo no mesmo canal não espera o servidor assinar outro.
+const callTokens = new Map();
+const TOKEN_REUSE_MS = 30 * 60 * 1000;
+function callToken(roomId, channelId) {
+  const key = roomId + ':' + (channelId || '');
+  const hit = callTokens.get(key);
+  if (hit && Date.now() - hit.at < TOKEN_REUSE_MS) return hit.p;
+  const p = api('/api/livekit-token', { roomId, channelId });
+  callTokens.set(key, { p, at: Date.now() });
+  p.catch(() => callTokens.delete(key));
+  return p;
+}
+// Abre a sala ou passa o mouse num canal de voz: já busca o token e aquece a conexão
+function prewarmVoice(roomId, channelId = null) {
+  if (!cfg.livekitReady || !roomId) return;
+  callToken(roomId, channelId).then(({ url, token }) => prewarmCall(url, token)).catch(() => {});
+}
+
 async function enterCall(ch = null) {
   if (!current) return;
   if (!cfg.livekitReady) { toast('A call ainda não foi configurada no servidor.'); return; }
   setView('call');
-  await joinCall(current.id, current.name, (roomId, channelId) => api('/api/livekit-token', { roomId, channelId }), ch ? ch.id : null, ch ? ch.name : '');
+  await joinCall(current.id, current.name, (roomId, channelId) => callToken(roomId, channelId), ch ? ch.id : null, ch ? ch.name : '');
   startPreviewPolling();
   if (call.room && owns('entrada')) fire(current.id, 'entrada').catch(() => {});
 }
@@ -3169,7 +3339,9 @@ function paintRoomOverview(body) {
     file.value = '';
     if (!f) return;
     try {
-      const out = await prepareImage(f, 'avatar');
+      const edited = await editPhoto(f, 'icon');
+      if (!edited) return;
+      const out = await prepareImage(edited, 'avatar');
       draft.pendingIcon = { ...out, url: URL.createObjectURL(out.blob) };
       draft.removeIcon = false;
       markDirty();
@@ -3467,7 +3639,7 @@ function openConfigScreen(start) {
       configPane = container;
       Promise.resolve(fn()).catch(() => {}).finally(() => { if (configPane === container) configPane = null; });
     },
-    signOut: async () => { if (call.room) await leaveCall(true); await sb.auth.signOut(); location.reload(); },
+    signOut: async () => { if (call.room) await leaveCall(true); try { localStorage.removeItem(snapKey()); } catch (_) {} await sb.auth.signOut(); location.reload(); },
     updates: async () => { if (!updates.length) await loadUpdates(); return updates; }
   }, start);
 }
@@ -3510,7 +3682,9 @@ function profileModal() {
       if (!file) return;
       msg.textContent = '';
       try {
-        const out = await prepareImage(file, kind);
+        const edited = await editPhoto(file, kind);
+        if (!edited) return;
+        const out = await prepareImage(edited, kind);
         const url = URL.createObjectURL(out.blob);
         urls.push(url);
         pending[kind] = { ...out, url };
@@ -3771,7 +3945,7 @@ function meMenu() {
     { label: 'Áudio e vídeo', onClick: () => openConfigScreen('audio') },
     { label: 'Configurações', onClick: () => openConfigScreen('look') });
   if (installPrompt) items.push({ label: 'Instalar app no PC', onClick: installApp });
-  items.push('sep', { label: 'Sair da conta', danger: true, onClick: async () => { if (call.room) await leaveCall(true); await sb.auth.signOut(); location.reload(); } });
+  items.push('sep', { label: 'Sair da conta', danger: true, onClick: async () => { if (call.room) await leaveCall(true); try { localStorage.removeItem(snapKey()); } catch (_) {} await sb.auth.signOut(); location.reload(); } });
   openMenu($('me-btn'), items, { above: true });
 }
 
@@ -3785,13 +3959,13 @@ function wireStatic() {
   $('ch-chat').addEventListener('click', () => current && selectTextChannel(null));
   $('ch-updates').addEventListener('click', () => setView('updates'));
   loadUpdates();
-  $('ch-call').addEventListener('click', () => {
+  $('ch-call').addEventListener('click', async () => {
     if (!current) return;
-    if (call.room && call.roomId === current.id && !call.channelId) setView('call');
-    else enterCall();
+    if (call.room && call.roomId === current.id && !call.channelId) { setView('call'); return; }
+    if (await confirmCallSwitch(isDm(current) ? 'esta ligação' : 'Call da sala')) enterCall();
   });
   $('join-call-btn').addEventListener('click', () => enterCall());
-  $('call-card-join').addEventListener('click', () => enterCall());
+  $('call-card-join').addEventListener('click', async () => { if (await confirmCallSwitch(current && isDm(current) ? 'esta ligação' : 'Call da sala')) enterCall(); });
   $('call-banner-join').addEventListener('click', () => enterCall());
   $('add-text-ch').addEventListener('click', () => createChannelModal('text'));
   $('add-voice-ch').addEventListener('click', () => createChannelModal('voice'));

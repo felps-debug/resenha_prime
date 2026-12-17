@@ -2,7 +2,7 @@
 // Abre pela engrenagem do rodapé. Menu: SUAS CONFIGURAÇÕES e DO APP.
 // As seções Perfil, Áudio e vídeo e Notificações vêm do main.js (ctx.mount), que as desenha dentro do painel.
 import { h, $, toast, confirmModal } from './ui.js';
-import { ACCENTS, DEFAULT_ACCENT, getPrefs, setPrefs, isHex, onThemeChange } from './theme.js';
+import { ACCENTS, DEFAULT_ACCENT, STYLES, getPrefs, setPrefs, isHex, onThemeChange, resolvedTheme } from './theme.js';
 import { loadSettings, saveSettings } from './call.js';
 
 export const SHORTCUTS = [
@@ -29,13 +29,22 @@ let root = null;
 let offTheme = null;
 let shellClose = null;
 
+// Configurações abrem como pop-up: fundo escurecido; clicar fora fecha
+function mountPopup(el) {
+  const wrap = h('div', { class: 'cfg-wrap' }, el);
+  wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) closeConfig(); });
+  document.body.append(wrap);
+}
+
 export function isConfigOpen() { return Boolean(root); }
 
 export function closeConfig() {
   if (!root) return;
   if (offTheme) offTheme();
   offTheme = null;
+  const wrap = root.parentElement;
   root.remove();
+  if (wrap && wrap.classList.contains('cfg-wrap')) wrap.remove();
   root = null;
   if (shellClose) { const f = shellClose; shellClose = null; f(); }
   document.removeEventListener('keydown', onKey, true);
@@ -66,7 +75,7 @@ export function openConfig(ctx, start = 'look') {
   const close = h('button', { class: 'cfg-close', 'aria-label': 'Fechar configurações', title: 'Fechar (Esc)', onClick: closeConfig },
     h('span', { html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>' }));
   root = h('div', { class: 'cfg', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Configurações' }, nav, main, close);
-  document.body.append(root);
+  mountPopup(root);
   document.addEventListener('keydown', onKey, true);
   $('app').setAttribute('inert', '');
 
@@ -127,6 +136,7 @@ function paintLook(body) {
   ];
   const modeBox = h('div', { class: 'cfg-modes', role: 'radiogroup', 'aria-label': 'Modo' });
   const swatches = h('div', { class: 'cfg-swatches', role: 'radiogroup', 'aria-label': 'Cor de destaque' });
+  const styleBox = h('div', { class: 'cfg-styles', role: 'radiogroup', 'aria-label': 'Estilo' });
   const custom = h('input', { type: 'color', class: 'cfg-color-input', 'aria-label': 'Escolher outra cor' });
 
   const paint = () => {
@@ -134,6 +144,15 @@ function paintLook(body) {
     modeBox.replaceChildren(...modes.map(([id, name, cls]) => h('button', {
       class: 'cfg-mode', role: 'radio', 'aria-checked': String(p.mode === id), onClick: () => setPrefs({ mode: id })
     }, h('span', { class: cls }, h('i'), h('span', null, h('u'), h('u'), h('em'))), h('b', null, name))));
+    const res = resolvedTheme();
+    styleBox.replaceChildren(...STYLES.map((st) => {
+      const [c0, c1, c2] = st[res];
+      return h('button', { class: 'cfg-style', role: 'radio', 'aria-checked': String(p.style === st.id), onClick: () => setPrefs({ style: st.id }) },
+        h('span', { class: 'cfg-style-art', style: { background: c2 } },
+          h('i', { style: { background: c0 } }), h('i', { style: { background: c1 } }),
+          h('span', null, h('u'), h('u'), h('em', { style: { background: p.accent } }))),
+        h('b', null, st.name), h('small', null, st.desc));
+    }));
     const known = ACCENTS.some(([, hex]) => hex.toLowerCase() === p.accent.toLowerCase());
     swatches.replaceChildren(...ACCENTS.map(([name, hex]) => h('button', {
       class: 'cfg-swatch', role: 'radio', title: name, 'aria-label': name, 'aria-checked': String(p.accent.toLowerCase() === hex.toLowerCase()),
@@ -148,6 +167,7 @@ function paintLook(body) {
 
   body.append(
     card('Modo', modeBox),
+    card('Estilo', h('p', { class: 'cfg-hint' }, 'O tom do fundo. Funciona no escuro e no claro.'), styleBox),
     card('Cor de destaque', h('p', { class: 'cfg-hint' }, 'Botões, menções, abas e o anel de quem fala'), swatches),
     card('Prévia', h('div', { class: 'cfg-preview' },
       h('div', { class: 'cfg-preview-msg' },
@@ -248,7 +268,7 @@ export function openShell(opts) {
   const close = h('button', { class: 'cfg-close', 'aria-label': 'Fechar', title: 'Fechar (Esc)', onClick: closeConfig },
     h('span', { html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>' }));
   root = h('div', { class: 'cfg', role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.label }, nav, main, close);
-  document.body.append(root);
+  mountPopup(root);
   document.addEventListener('keydown', onKey, true);
   $('app').setAttribute('inert', '');
 

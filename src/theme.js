@@ -5,12 +5,26 @@
 export const MODE_KEY = 'resenha:tema';
 export const ACCENT_KEY = 'resenha:destaque';
 export const VARS_KEY = 'resenha:destaque-vars';
+export const STYLE_KEY = 'resenha:estilo';
 export const DEFAULT_ACCENT = '#FF6B3D';
 export const MODES = ['dark', 'light', 'system'];
 export const ACCENTS = [
-  ['Laranja', '#FF6B3D'], ['Azul', '#4C8DFF'], ['Verde', '#2FBF71'], ['Roxo', '#9B6BFF'],
+  ['Laranja', '#FF6B3D'], ['Gelo', '#C5CDD8'], ['Areia', '#CDB89A'], ['Sálvia', '#9CB39A'], ['Azul', '#4C8DFF'], ['Verde', '#2FBF71'], ['Roxo', '#9B6BFF'],
   ['Rosa', '#FF5C9A'], ['Amarelo', '#F2B630'], ['Vermelho', '#E5484D']
 ];
+
+// Estilos de fundo, todos sóbrios. As cores de cada um ficam no style.css (data-style).
+// prev = [trilho, lateral, área principal] para desenhar a miniatura na tela de Aparência.
+export const STYLES = [
+  { id: 'grafite', name: 'Grafite', desc: 'O padrão', dark: ['#0E0F13', '#14161B', '#191B21'], light: ['#E9E8E4', '#F3F2EF', '#FBFBF9'] },
+  { id: 'breu', name: 'Breu', desc: 'Preto puro, bom pra OLED', dark: ['#000000', '#0A0A0B', '#0F0F10'], light: ['#EDEDED', '#F7F7F7', '#FFFFFF'] },
+  { id: 'nevoa', name: 'Névoa', desc: 'Cinza suave, menos contraste', dark: ['#1E2024', '#24272B', '#2A2D32'], light: ['#DCDDDF', '#E6E7E9', '#EFF0F1'] },
+  { id: 'ardosia', name: 'Ardósia', desc: 'Cinza frio, puxado pro azul', dark: ['#0D1116', '#121820', '#161D26'], light: ['#E6E9ED', '#F0F3F6', '#F9FAFB'] },
+  { id: 'cafe', name: 'Café', desc: 'Cinza quente, puxado pro marrom', dark: ['#12100E', '#181513', '#1D1A17'], light: ['#EDE7DF', '#F5F0EA', '#FBF8F4'] },
+  { id: 'oliva', name: 'Oliva', desc: 'Cinza com um fundo de verde', dark: ['#0F110E', '#141713', '#191C17'], light: ['#E7E9E3', '#F1F3EE', '#FAFBF8'] },
+  { id: 'ameixa', name: 'Ameixa', desc: 'Cinza com um fundo de vinho', dark: ['#110F12', '#171418', '#1C191D'], light: ['#EBE7EC', '#F4F1F5', '#FBF9FB'] }
+];
+export const DEFAULT_STYLE = 'grafite';
 
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
@@ -43,7 +57,7 @@ export function accentVars(hex, resolved) {
   };
 }
 
-let prefs = { mode: 'dark', accent: DEFAULT_ACCENT };
+let prefs = { mode: 'dark', accent: DEFAULT_ACCENT, style: DEFAULT_STYLE };
 let account = null; // { sb }
 let remoteTimer = null;
 const listeners = new Set();
@@ -58,10 +72,11 @@ export function onThemeChange(fn) { listeners.add(fn); return () => listeners.de
 
 function cleanMode(m) { return MODES.includes(m) ? m : 'dark'; }
 function cleanAccent(a) { return isHex(a) ? a.toUpperCase() : DEFAULT_ACCENT; }
+function cleanStyle(v) { return STYLES.some((x) => x.id === v) ? v : DEFAULT_STYLE; }
 
 export function loadLocal() {
   const m = store.get(MODE_KEY);
-  prefs = { mode: m ? cleanMode(m) : 'system', accent: cleanAccent(store.get(ACCENT_KEY)) };
+  prefs = { mode: m ? cleanMode(m) : 'system', accent: cleanAccent(store.get(ACCENT_KEY)), style: cleanStyle(store.get(STYLE_KEY)) };
   return prefs;
 }
 
@@ -70,13 +85,15 @@ export function applyPrefs() {
   const resolved = resolvedTheme();
   root.dataset.theme = resolved;
   root.dataset.themeMode = prefs.mode;
+  if (prefs.style === DEFAULT_STYLE) delete root.dataset.style; else root.dataset.style = prefs.style;
   for (const [k, v] of Object.entries(accentVars(prefs.accent, resolved))) {
     if (prefs.accent === DEFAULT_ACCENT && k !== '--accent-rgb') root.style.removeProperty(k);
     else root.style.setProperty(k, v);
   }
   if (prefs.accent === DEFAULT_ACCENT) root.style.removeProperty('--accent-rgb');
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = resolved === 'light' ? '#F3F2EF' : '#0E0F13';
+  const st = STYLES.find((x) => x.id === prefs.style) || STYLES[0];
+  if (meta) meta.content = st[resolved][1];
   // O theme-init.js usa isto para pintar certo no próximo carregamento.
   store.set(VARS_KEY, JSON.stringify({
     dark: accentVars(prefs.accent, 'dark'), light: accentVars(prefs.accent, 'light'), isDefault: prefs.accent === DEFAULT_ACCENT
@@ -88,7 +105,7 @@ function saveRemote() {
   if (!account) return;
   clearTimeout(remoteTimer);
   remoteTimer = setTimeout(() => {
-    account.sb.auth.updateUser({ data: { resenha_tema: { mode: prefs.mode, accent: prefs.accent } } }).catch(() => {});
+    account.sb.auth.updateUser({ data: { resenha_tema: { mode: prefs.mode, accent: prefs.accent, style: prefs.style } } }).catch(() => {});
   }, 600);
 }
 
@@ -96,9 +113,11 @@ export function setPrefs(patch, { remote = true } = {}) {
   const next = { ...prefs };
   if (patch.mode !== undefined) next.mode = cleanMode(patch.mode);
   if (patch.accent !== undefined) next.accent = cleanAccent(patch.accent);
+  if (patch.style !== undefined) next.style = cleanStyle(patch.style);
   prefs = next;
   store.set(MODE_KEY, prefs.mode);
   store.set(ACCENT_KEY, prefs.accent);
+  store.set(STYLE_KEY, prefs.style);
   applyPrefs();
   if (remote) saveRemote();
 }
@@ -108,8 +127,8 @@ export function attachAccount(sb, user) {
   account = { sb };
   const saved = user && user.user_metadata && user.user_metadata.resenha_tema;
   if (saved && (MODES.includes(saved.mode) || isHex(saved.accent))) {
-    setPrefs({ mode: saved.mode, accent: saved.accent }, { remote: false });
-  } else if (store.get(MODE_KEY) || store.get(ACCENT_KEY)) {
+    setPrefs({ mode: saved.mode, accent: saved.accent, ...(saved.style ? { style: saved.style } : {}) }, { remote: false });
+  } else if (store.get(MODE_KEY) || store.get(ACCENT_KEY) || store.get(STYLE_KEY)) {
     saveRemote(); // a escolha deste aparelho sobe para a conta
   }
 }

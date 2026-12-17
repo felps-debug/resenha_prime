@@ -7,6 +7,8 @@
   var resolved = mode === 'light' || mode === 'dark' ? mode : (light ? 'light' : 'dark');
   var root = document.documentElement;
   root.dataset.theme = resolved;
+  var style; try { style = localStorage.getItem('resenha:estilo'); } catch (_) {}
+  if (style && style !== 'grafite' && /^[a-z]+$/.test(style)) root.dataset.style = style;
   if (vars && !vars.isDefault && vars[resolved]) {
     for (var k in vars[resolved]) root.style.setProperty(k, vars[resolved][k]);
   }

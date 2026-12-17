@@ -1,4 +1,5 @@
 // Call de voz/vídeo/tela com LiveKit (SFU).
+import { watchAudio, unwatchAudio, unwatchAllAudio, isWatched, speakingNow, onSpeakingChange } from './speaking.js';
 import { $, h, ICON, avatar, toast, beep } from './ui.js';
 import { ZOEIRA_TOPIC, ZOEIRA_KINDS, playZoeira, preloadZoeira, stopAllZoeira, isZoeiraPlaying } from './zoeira.js';
 import { canZoeira } from './zoeira-rules.js';
@@ -115,9 +116,29 @@ function audioOptions(s) {
 export async function joinCall(roomId, roomName, getToken, channelId = null, channelName = '') {
   if (call.connecting) return;
   if (call.room && call.roomId === roomId && (call.channelId || null) === (channelId || null)) return;
-  if (call.room) await leaveCall(true);
+  // Destino da conexão em andamento: a lista já me mostra no canal no instante do clique
+  call.pending = { roomId, channelId: channelId || null };
 
+  // Token e SDK primeiro (quase sempre já vêm do cache/pré-aquecimento); só então sai da call atual.
+  // Assim o tempo "sem call" na troca de canal é só o da conexão nova.
+  let ready;
   call.connecting = true;
+  call.onChange();
+  try {
+    ready = await Promise.all([getToken(roomId, channelId || null), ensureLiveKit()]);
+  } catch (err) {
+    call.connecting = false;
+    call.pending = null;
+    call.onChange();
+    toast((err && err.message) || 'Não foi possível entrar na call.', 4500);
+    return;
+  }
+  if (call.room) {
+    call.connecting = false; // o leaveCall mexe no estado; volta a marcar logo depois
+    await leaveCall(true);
+    call.connecting = true;
+  }
+
   call.roomId = roomId;
   call.channelId = channelId || null;
   call.serverName = roomName;
@@ -125,7 +146,7 @@ export async function joinCall(roomId, roomName, getToken, channelId = null, cha
   call.roomName = channelName ? `${roomName} · ${channelName}` : roomName;
   call.onChange();
   try {
-    const [{ token, url }] = await Promise.all([getToken(roomId, channelId || null), ensureLiveKit()]);
+    const [{ token, url }] = ready;
     const s = loadSettings();
     const room = new Room({
       adaptiveStream: true,
@@ -157,6 +178,7 @@ export async function joinCall(roomId, roomName, getToken, channelId = null, cha
     }
     await syncAttributes();
     await applyMicChain();
+    watchLocalMic(room);
     applyAllVolumes();
     updateMediaSession();
     preloadZoeira();
@@ -180,8 +202,22 @@ export async function joinCall(roomId, roomName, getToken, channelId = null, cha
       : msg || 'Não foi possível entrar na call.', 4500);
   } finally {
     call.connecting = false;
+    call.pending = null;
     call.onChange();
   }
+}
+
+// Pré-aquecimento: carrega o SDK e abre DNS/TLS/região com a LiveKit antes do clique.
+// O clique em "entrar" vira só conectar com o que já está pronto.
+let warmedAt = 0;
+export async function prewarmCall(url, token) {
+  try {
+    await ensureLiveKit();
+    if (!url || Date.now() - warmedAt < 2 * 60 * 1000) return;
+    warmedAt = Date.now();
+    const r = new Room();
+    await r.prepareConnection(url, token);
+  } catch (_) { warmedAt = 0; }
 }
 
 // Sozinho na call por ALONE_LIMIT_MS: sai automaticamente para não gastar minutos da LiveKit à toa.
@@ -214,6 +250,7 @@ export async function leaveCall(silent) {
   call.voiceEffect = 'normal';
   call.pinned = [];
   stopAllZoeira();
+  unwatchAllAudio();
   $('audio-bin').innerHTML = '';
   for (const v of videoEls.values()) { if (v._track) { try { v._track.detach(v); } catch (_) {} } }
   videoEls.clear();
@@ -234,16 +271,19 @@ function wireRoom(room) {
         el.dataset.sid = track.sid;
         $('audio-bin').append(el);
         applyVolume(participant.identity);
+        // a voz conta para a borda verde; o som da tela transmitida não
+        if (pub.source !== Track.Source.ScreenShareAudio) watchAudio('r:' + track.sid, participant.identity, () => track.mediaStreamTrack);
       }
       changed();
     })
     .on(RoomEvent.TrackUnsubscribed, (track) => {
+      unwatchAudio('r:' + track.sid);
       track.detach().forEach((el) => el.remove());
       changed();
     })
     .on(RoomEvent.TrackMuted, changed)
     .on(RoomEvent.TrackUnmuted, changed)
-    .on(RoomEvent.LocalTrackPublished, changed)
+    .on(RoomEvent.LocalTrackPublished, (pub) => { if (pub.source === Track.Source.Microphone) watchLocalMic(room); changed(); })
     .on(RoomEvent.LocalTrackUnpublished, changed)
     .on(RoomEvent.ParticipantAttributesChanged, changed)
     .on(RoomEvent.ActiveSpeakersChanged, updateSpeaking)
@@ -418,7 +458,9 @@ export async function toggleScreen(opts = {}) {
     const audio = opts.audio === undefined ? saved.screenAudio !== false : opts.audio;
     const surface = opts.surface || saved.screenSurface;
     await lp.setScreenShareEnabled(on, on ? {
-      audio,
+      // restrictOwnAudio: o Chrome tira do áudio do sistema o som que o próprio Resenha toca (a voz da galera na call).
+      // Quem assiste ouve o vídeo/jogo, mas não ouve a própria voz de volta. Navegador sem suporte ignora.
+      audio: audio ? { restrictOwnAudio: true } : false,
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
       surfaceSwitching: 'include',
@@ -480,9 +522,9 @@ export function participants() {
     return {
       p,
       identity: p.identity,
-      name: p.name || 'Alguém',
+      name: p.name || (call.nameFor && call.nameFor(p.identity)) || 'Alguém',
       local: p === call.room.localParticipant,
-      speaking: p.isSpeaking,
+      speaking: isWatched(p.identity) ? speakingNow(p.identity) : p.isSpeaking,
       muted: !mic || mic.isMuted,
       deafened: p.attributes && p.attributes.deafened === '1',
       camera: p.getTrackPublication(Track.Source.Camera),
@@ -491,9 +533,23 @@ export function participants() {
   });
 }
 
+// Meu microfone: lido direto daqui (o track muda quando o filtro de ruído liga/desliga)
+function watchLocalMic(room) {
+  if (call.room !== room) return;
+  const lp = room.localParticipant;
+  watchAudio('local', lp.identity, () => {
+    const pub = lp.getTrackPublication(Track.Source.Microphone);
+    return pub && pub.track ? pub.track.mediaStreamTrack : null;
+  }, () => !call.muted && !call.deafened);
+}
+onSpeakingChange(() => updateSpeaking());
+
 function updateSpeaking() {
   if (!call.room) return;
-  const speaking = new Set(call.room.activeSpeakers.map((p) => p.identity));
+  // quem eu meço aqui no aparelho vale na hora; para o resto (sem áudio medido), vale a lista do servidor
+  const speaking = new Set(call.room.activeSpeakers.map((p) => p.identity).filter((id) => !isWatched(id)));
+  const lp = call.room.localParticipant;
+  for (const p of [lp, ...call.room.remoteParticipants.values()]) if (speakingNow(p.identity)) speaking.add(p.identity);
   document.querySelectorAll('[data-identity]').forEach((el) => {
     el.classList.toggle('speaking', speaking.has(el.dataset.identity));
   });
