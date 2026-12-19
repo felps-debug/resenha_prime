@@ -69,17 +69,28 @@ export function unwatchAllAudio() {
   if (speaking.size) { speaking = new Set(); if (listener) listener(); }
 }
 
+// Reutiliza o analisador de cada microfone. Não cria streams no render.
+export function voiceEnergy(identity) {
+  let energy = 0;
+  for (const m of monitors.values()) {
+    if (m.identity === identity) energy = Math.max(energy, m.energy || 0);
+  }
+  return energy;
+}
+
 function tick() {
   const now = performance.now();
   const next = new Set();
   for (const m of monitors.values()) {
     const current = m.getTrack();
     if (current !== m.track) connect(m);
-    if (!m.src || (m.active && !m.active())) { m.until = 0; continue; }
+    if (!m.src || (m.active && !m.active())) { m.energy = 0; m.until = 0; continue; }
     m.an.getFloatTimeDomainData(m.buf);
     let sum = 0;
     for (let i = 0; i < m.buf.length; i++) sum += m.buf[i] * m.buf[i];
-    if (Math.sqrt(sum / m.buf.length) > THRESHOLD) m.until = now + HOLD_MS;
+    const rms = Math.sqrt(sum / m.buf.length);
+    m.energy = Math.min(1, Math.max(0, (rms - 0.009) * 6.4)) ** 0.68;
+    if (rms > THRESHOLD) m.until = now + HOLD_MS;
     if (m.until > now) next.add(m.identity);
   }
   let changed = next.size !== speaking.size;

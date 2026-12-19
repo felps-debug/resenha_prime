@@ -1,4 +1,6 @@
 // Resenha v2 — app principal: login, salas, cargos, chat salvo e call.
+import { framePicker, decorateFrame } from './avatar-frames.js';
+import { frameId } from './frame-catalog.js';
 import { createClient } from '@supabase/supabase-js';
 import {
   $, h, ICON, avatar, colorFor, toast, openMenu, closeMenu, openModal, closeModal, confirmModal,
@@ -17,7 +19,7 @@ import { canZoeira } from './zoeira-rules.js';
 import { initMusic, musicJoin, musicLeave, mountMusicPanel, setPanelOpen, setPanelView, setModerator, parseMusic, runChatCommand, musicCard, MUSIC_COMMANDS, onMusic, setMusicHooks, refreshMusicPanel } from './music.js';
 import { moveFocus } from './focus-navigation.js';
 import {
-  call, joinCall, prewarmCall, leaveCall, toggleMic, setDeafened, toggleCam, toggleScreen, participants, renderStage, togglePin,
+  call, syncAttributes, joinCall, prewarmCall, leaveCall, toggleMic, setDeafened, toggleCam, toggleScreen, participants, renderStage, togglePin,
   getVolume, setVolume, loadSettings, saveSettings, switchDevice, applyAudioFilters, listDevices, sendZoeira, setVoiceEffect, applyMicChain
 } from './call.js';
 
@@ -277,6 +279,7 @@ async function startApp() {
     }
   }, 60000);
 
+  call.frame = frameId(session.user.user_metadata?.resenha_frame);
   call.onChange = onCallChange;
   fxHook.avatar = decorateAvatar;
   initShopFx({ sb, me });
@@ -3668,7 +3671,9 @@ function profileCard(userId, name, m) {
   return h('div', { class: 'pcard' },
     banner,
     h('div', { class: 'pcard-body' },
-      (() => { const a = avatar(userId, name, 'xl', p.avatar_url, st); if (!p.avatar_url && p.accent_color) a.style.background = p.accent_color; return a; })(),
+      (() => { const a = avatar(userId, name, 'xl', p.avatar_url, st); if (!p.avatar_url && p.accent_color) a.style.background = p.accent_color;
+        const id = userId === me.id ? call.frame : call.room?.remoteParticipants.get(userId)?.attributes?.avatarFrame;
+        return decorateFrame(a, id); })(),
       h('div', { class: 'pcard-name', style: { color: m ? nameColor(m) || '' : '' } }, name),
       p.bio ? h('div', { class: 'pcard-bio' }, p.bio) : null,
       h('div', { class: 'pcard-status' }, statusDot(st), STATUS[st].label),
@@ -3767,9 +3772,16 @@ function profileModal() {
   let accent = me.accent_color || null;
   const colorRow = h('div', { class: 'cfg-swatches', role: 'radiogroup', 'aria-label': 'Cor do cartão' });
   const preview = h('div', { class: 'pcard pcard-preview' });
+  const frames = framePicker(call.frame, () => {
+    const url = pending.avatar ? pending.avatar.url : remove.avatar ? null : draft.avatar_url;
+    const face = avatar(me.id, name.value || me.display_name, 'lg', url);
+    if (!url && accent) face.style.background = accent;
+    return face;
+  });
   const msg = h('p', { class: 'msg' });
 
   const render = () => {
+    frames.refresh();
     preview.innerHTML = '';
     const av = pending.avatar ? pending.avatar.url : remove.avatar ? null : draft.avatar_url;
     const bn = pending.banner ? pending.banner.url : remove.banner ? null : draft.banner_url;
@@ -3820,6 +3832,7 @@ function profileModal() {
     title: 'Perfil',
     body: [
       preview,
+      frames.root,
       btnRow('Foto de perfil', avIn, 'avatar'),
       btnRow('Banner', bnIn, 'banner'),
       h('p', { class: 'hint' }, 'PNG, JPG, WebP ou GIF. Foto até 4 MB e banner até 8 MB. GIF continua animado.'),
@@ -3862,10 +3875,20 @@ function profileModal() {
       Object.assign(me, patch);
       setProf(me);
       renderMe();
+      localStorage.setItem('resenha:frame-sound', frames.sound() ? '1' : '0');
+      let synced = true;
+      const nextFrame = frames.value();
+      if (nextFrame !== call.frame) {
+        const { error: frameError } = await sb.auth.updateUser({ data: { resenha_frame: nextFrame } });
+        if (frameError) throw new Error('Perfil salvo. Não foi possível salvar a moldura. Tente de novo.');
+        call.frame = nextFrame;
+        if (call.room) synced = await syncAttributes();
+      }
+      if (call.room && view === 'call' && current?.id === call.roomId) renderStage();
       panelDone();
       urls.forEach((u) => URL.revokeObjectURL(u));
       loadMembers();
-      toast('Perfil atualizado!');
+      toast(synced ? 'Perfil atualizado!' : 'Moldura salva. Entre novamente na call para atualizar a exibição dos outros participantes.');
     } catch (err) {
       msg.textContent = err.message;
       save.disabled = false;

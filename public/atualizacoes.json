@@ -1,5 +1,15 @@
 [
   {
+    "versao": "3.3",
+    "data": "2026-12-19",
+    "titulo": "Molduras que reagem à sua voz",
+    "itens": [
+      "Em Configurações > Perfil, experimente 30 molduras e salve sua favorita.",
+      "Na call com a câmera desligada, a moldura reage à sua voz e evolui aos 5, 15, 30 e 60 minutos.",
+      "Toque no avatar com uma moldura de Universos para descobrir a ação especial. O menu da pessoa continua no restante do quadro."
+    ]
+  },
+  {
     "versao": "3.2",
     "data": "2026-12-17",
     "titulo": "Call no estilo Discord, menções chamativas e editor de foto",

@@ -1,5 +1,7 @@
 // Call de voz/vídeo/tela com LiveKit (SFU).
-import { watchAudio, unwatchAudio, unwatchAllAudio, isWatched, speakingNow, onSpeakingChange } from './speaking.js';
+import { decorateFrame } from './avatar-frames.js';
+import { frameId, NONE } from './frame-catalog.js';
+import { voiceEnergy, watchAudio, unwatchAudio, unwatchAllAudio, isWatched, speakingNow, onSpeakingChange } from './speaking.js';
 import { $, h, ICON, avatar, toast, beep } from './ui.js';
 import { ZOEIRA_TOPIC, ZOEIRA_KINDS, playZoeira, preloadZoeira, stopAllZoeira, isZoeiraPlaying } from './zoeira.js';
 import { canZoeira } from './zoeira-rules.js';
@@ -39,6 +41,7 @@ export const call = {
   floatCorner: 'br',   // br | bl | tl | tr
   floatSize: 2,        // 1 pequeno, 2 médio, 3 grande
   avatarUrl: null,
+  frame: NONE,
   onPersonClick: null,
   onChange: () => {}
 };
@@ -333,11 +336,12 @@ $('audio-unlock').addEventListener('click', async () => {
   if (call.room) { await call.room.startAudio(); $('audio-unlock').hidden = true; }
 });
 
-async function syncAttributes() {
+export async function syncAttributes() {
   if (!call.room) return;
   try {
-    await call.room.localParticipant.setAttributes({ deafened: call.deafened ? '1' : '0' });
-  } catch (_) {}
+    await call.room.localParticipant.setAttributes({ avatarFrame: String(call.frame), deafened: call.deafened ? '1' : '0' });
+    return true;
+  } catch (_) { return false; }
 }
 
 // ---------- Zoeira (golpes animados vistos por todos da call) ----------
@@ -621,7 +625,33 @@ function personTile(item) {
   // Espelha só a sua própria imagem, como um espelho; os outros continuam vendo normal.
   if (cam) {
     if (item.local && loadSettings().mirrorCam) tile.classList.add('mirror');
-  } else tile.append(avatar(item.identity, item.name, 'lg', call.avatarUrl ? call.avatarUrl(item.identity) : null));
+  } else {
+    const face = avatar(item.identity, item.name, 'lg', call.avatarUrl?.(item.identity));
+    const k = item.local ? call.frame : frameId(item.p.attributes?.avatarFrame);
+    const joined = item.p.joinedAt?.getTime() || Date.now();
+    tile.append(decorateFrame(face, k, {
+      participant: item.p,
+      interactive: true,
+      sound: () => !call.deafened && localStorage.getItem('resenha:frame-sound') === '1',
+      seconds: () => Math.max(0, (Date.now() - joined) / 1000),
+      energy: () => item.muted || (item.local && (call.muted || call.deafened)) ? 0 :
+        isWatched(item.identity) ? voiceEnergy(item.identity) : item.p.audioLevel
+    }));
+    if (k >= 16) {
+      face.removeAttribute('aria-hidden');
+      face.tabIndex = 0;
+      face.setAttribute('role', 'button');
+      face.setAttribute('aria-label', 'Ativar moldura de ' + item.name);
+      face.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          face.dispatchEvent(new Event('frame-action'));
+        }
+      });
+      // Clique no restante do quadro continua abrindo o menu da pessoa.
+      face.addEventListener('click', e => e.stopPropagation());
+    }
+  }
   tile.append(h('div', { class: 'label' },
     item.muted ? h('span', { html: ICON.smallMicOff, style: { display: 'inline-flex' } }) : null,
     h('span', null, item.name + (item.local ? ' (você)' : ''))));
