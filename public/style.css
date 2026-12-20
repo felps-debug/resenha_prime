@@ -1611,6 +1611,13 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 12px; font-weight: 70
 .has-avatar-frame { position: relative; isolation: isolate; overflow: visible; }
 .has-avatar-frame[role=button] { cursor: pointer; }
 .has-avatar-frame > canvas.avatar-frame { position: absolute; pointer-events: none; inset: -50%; width: 200%; height: 200%; z-index: 1; }
+.exu-combo { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 28; pointer-events: none; overflow: visible; }
+.exu-combo path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.exu-combo-glow { stroke: #ff2718; stroke-width: 9; opacity: .65; filter: blur(5px); }
+.exu-combo-line { stroke: #ff5b32; stroke-width: 2.6; filter: drop-shadow(0 0 4px #ff3520); }
+.exu-combo-spark { stroke: #fff3bc; stroke-width: 2.6; stroke-dasharray: 5 30; animation: exu-sparks 1.3s linear infinite; }
+@keyframes exu-sparks { to { stroke-dashoffset: -70; } }
+@media (prefers-reduced-motion: reduce) { .exu-combo-spark { animation: none; } }
 .has-avatar-frame > .status-dot { z-index: 2; }
 .frame-caption { position: absolute; top: 130%; z-index: 3; padding: 4px 8px; font-size: 12px; color: white; background: #17171c; white-space: nowrap; border-radius: 8px; }
 .pcard-body .avatar.xl.has-avatar-frame { margin-left: 28px; margin-bottom: 26px; }

@@ -1,5 +1,6 @@
 // Call de voz/vídeo/tela com LiveKit (SFU).
 import { decorateFrame } from './avatar-frames.js';
+import { attachExuCombo } from './exu-combo.js';
 import { frameId, NONE } from './frame-catalog.js';
 import { voiceEnergy, watchAudio, unwatchAudio, unwatchAllAudio, isWatched, speakingNow, onSpeakingChange } from './speaking.js';
 import { $, h, ICON, avatar, toast, beep } from './ui.js';
@@ -628,6 +629,7 @@ function personTile(item) {
   } else {
     const face = avatar(item.identity, item.name, 'lg', call.avatarUrl?.(item.identity));
     const k = item.local ? call.frame : frameId(item.p.attributes?.avatarFrame);
+    if (k === 31) face.dataset.exuAvatar = item.identity;
     const joined = item.p.joinedAt?.getTime() || Date.now();
     tile.append(decorateFrame(face, k, {
       participant: item.p,
@@ -804,6 +806,7 @@ export function renderStage() {
     list.forEach((x) => strip.append(withPin(personTile(x), `${x.identity}:cam`)));
     stage.append(strip);
   }
+  attachExuCombo(stage);
   // Vídeo que voltou para a tela depois de sair dela fica pausado: retoma
   requestAnimationFrame(() => { for (const v of videoEls.values()) if (v.isConnected && v.paused) v.play().catch(() => {}); });
   // Remove vídeos que não estão mais na tela

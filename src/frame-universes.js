@@ -815,34 +815,38 @@ function render(s, f, h, front) {
     });
   }
   if (k === 15) {
-    const red = '#c51d1c', bright = '#f1382b', black = '#171313', brass = '#d6aa57';
-    // O retrato fica livre; capa, cartola e tridente ocupam apenas a borda externa.
-    arc(58, 0, T, black, 6);
-    arc(58, 0, T, red, 3 + v * 2);
-    b(`M-50 25 Q-91 21 -95 54 Q-92 75 -70 82 Q-80 60 -55 57 Z`, red);
-    b(`M50 25 Q${91 + 4 * kick} 21 95 54 Q92 75 70 82 Q80 60 55 57 Z`, red);
-    b('M-46 48 Q-36 73 0 75 Q36 73 46 48 Q31 85 0 88 Q-31 85 -46 48Z', '#811715');
-    // Cartola vermelha e faixa escura, como na referência.
-    pose(0, -66, 0.04 * S(t * 1.5) + 0.1 * kick, 1, () => {
-      b('M-29 6 Q0 0 29 6 L31 13 Q0 18 -31 13Z', '#e33327');
-      b('M-21 6 L-18 -22 Q-16 -32 0 -33 Q16 -32 18 -22 L21 6Z', red);
-      b('M-19 -2 Q0 1 19 -2 L20 4 Q0 8 -20 4Z', black);
-      b('M-15 -24 Q-13 -29 -7 -29 L-7 -6 L-15 -6Z', '#ed4235');
+    const red = '#c71921', bright = '#ff4938', black = '#190b10', brass = '#ffc36a';
+    // Capa e tridentes ficam fora do retrato.
+    for (const side of [-1, 1]) pose(0, 0, 0, 1, () => {
+      c.scale(side, 1);
+      b(`M48 -34 Q70 -28 76 -5 Q${90 + kick * 4} 34 94 76 Q89 85 74 82 L61 72 Q57 47 49 31Z`, black, 3);
+      b('M50 -31 Q72 -23 77 7 Q87 44 91 75 Q86 80 77 78 Q70 56 63 38 Q62 66 67 78 L55 73 Q55 49 49 28Z', red);
+      b('M51 -32 L67 -47 L64 -18 L57 -11Z', '#f03930', 1.5);
+      line([[61, 26], [76, 77]], '#ff7770', 1);
+      line([[68, 20], [86, 74]], '#7f0813', 2);
+      pose(58, -52, -0.68, 0.72, () => {
+        line([[0, 49], [0, -24]], black, 5);
+        line([[0, 49], [0, -24]], '#dba152', 2.4);
+        const trident = 'M-23 -44 Q-22 -23 -2 -22 L-2 -38 L-6 -43 L0 -58 L6 -43 L2 -38 L2 -22 Q22 -23 23 -44 L19 -48 L23 -60 L28 -48 L25 -44 Q26 -16 2 -15 L2 -8 L-2 -8 L-2 -15 Q-26 -16 -25 -44 L-28 -48 L-23 -60 L-19 -48Z';
+        b(trident, black, 3); b(trident, brass);
+        for (const x of [-23, 0, 23]) { light(x, -54, 9 + 4 * v, '#ffb642aa'); o(x, -54, 2.4, '#ffe39b'); }
+      });
     });
-    // Tridente dourado, com ponta e haste afastadas do rosto.
-    pose(-77, 0, -0.24 + 0.09 * S(t * 1.2), 1, () => {
-      line([[0, 54], [0, -42]], black, 5);
-      line([[0, 54], [0, -42]], brass, 2.3);
-      b('M-18 -52 Q-18 -37 -1 -37 L-1 -50 L-5 -54 L0 -68 L5 -54 L1 -50 L1 -37 Q18 -37 18 -52 L14 -57 L18 -68 L23 -57 L20 -52 Q21 -30 1 -30 L1 -24 L-1 -24 L-1 -30 Q-21 -30 -20 -52 L-23 -57 L-18 -68 L-14 -57Z', brass);
+    b('M-61 65 Q-38 83 0 84 Q38 83 61 65 L72 86 Q37 96 0 90 Q-37 96 -72 86Z', black, 2);
+    b('M-60 67 Q-35 84 0 85 Q35 84 60 67 L66 82 Q34 91 0 87 Q-34 91 -66 82Z', '#99101a');
+    arc(59.4, 0, T, black, 7); arc(58, 0, T, '#e31c25', 2.4 + v * 1.2); arc(62, 0, T, '#ff9d5a', 0.7);
+    pose(0, -67, -0.12 + 0.035 * S(t * 1.5) + 0.08 * kick, 1, () => {
+      b('M-27 5 Q0 -3 27 5 L29 12 Q0 18 -29 12Z', black, 2);
+      b('M-26 5 Q0 -2 26 5 L27 10 Q0 15 -27 10Z', bright);
+      b('M-18 5 L-16 -26 Q-14 -31 0 -32 Q14 -31 16 -26 L18 5Z', black, 2);
+      b('M-16 4 L-14 -25 Q-11 -28 0 -29 Q11 -28 14 -25 L16 4Z', grad(-16, 0, 16, 0, '#8f0b15', '#ec282b', '#9f0e1b'));
+      b('M-17 -4 Q0 -1 17 -4 L18 2 Q0 6 -18 2Z', black);
+      b('M-17 -25 Q0 -21 17 -25 L14 -29 Q0 -34 -14 -29Z', '#ee3a35', 1);
     });
-    if (l >= 1) {
-      arc(65, 0.35, 2.79, brass, 1.5);
-      rep(8, (i) => { const u = 0.4 + i * 0.33; o(65 * C(u), 65 * S(u), 1.7, brass); });
-    }
-    if (l >= 2) b('M-5 72 L5 72 L5 81 L-5 81Z', brass);
-    rep(6 + l * 2, (i) => {
-      const u = i * 2.4 + t * 0.3, r = 70 + 9 * rnd(i) + v * 9;
-      fade(0.35 + 0.45 * C(t * 2 + i) ** 2, () => glint(C(u) * r, S(u) * r, 1.5 + v * 1.8, bright));
+    c.setLineDash([2, 5]); arc(80, 0, T, '#e29951', 0.8); c.setLineDash([]);
+    rep(14 + l * 2, (i) => {
+      const u = i * 2.4 + t * 0.24, r = 68 + 13 * rnd(i) + v * 7;
+      fade(0.28 + 0.55 * C(t * 2 + i) ** 2, () => glint(C(u) * r, S(u) * r, 1.1 + v * 1.5, i % 3 ? bright : brass));
     });
     if (v > 0.04) light(0, 0, 68 + v * 15, '#ff312b55');
   }
