@@ -74,6 +74,11 @@ export const items = [
     'Guie os peixes com a luz e toque para soltar bolhas.',
     'Anêmona|Galhos|Leque marinho|Algas|Recife florido',
   ],
+  [
+    'Exu',
+    'Fale para acender o brilho vermelho. Toque para movimentar a capa.',
+    'Capa vermelha|Cartola|Tridente|Corrente dourada|Brilho de presença',
+  ],
 ].map(([title, hint, steps], id) => ({ title, hint, steps: steps.split('|'), id }));
 export const names = [
   'Homem-Aranha',

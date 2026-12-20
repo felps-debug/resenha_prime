@@ -1,5 +1,16 @@
 [
   {
+    "versao": "3.4",
+    "data": "2026-12-19",
+    "titulo": "Cargos com hierarquia e moldura Exu",
+    "itens": [
+      "Crie cargos com nome, cor, ícone, posição e permissões para organizar seu servidor.",
+      "Quem gerencia cargos só pode mexer nos cargos abaixo do seu; administradores completos têm acesso a todas as funções.",
+      "Experimente a moldura Exu no perfil: cartola, capa e tridente reagem à sua voz na call.",
+      "Acesse as configurações do servidor com o botão direito e encontre a pessoa certa ao mencionar alguém."
+    ]
+  },
+  {
     "versao": "3.3",
     "data": "2026-12-19",
     "titulo": "Molduras que reagem à sua voz",

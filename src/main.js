@@ -988,6 +988,12 @@ function renderRail() {
     const u = unread.get(r.id);
     if (u && u.n) b.classList.add('has-unread');
     if (u && u.mentions) b.append(h('span', { class: 'mention-count', title: `${u.mentions} ${u.mentions === 1 ? 'menção' : 'menções'}` }, u.mentions > 99 ? '99+' : String(u.mentions)));
+    b.addEventListener('contextmenu', async (event) => {
+      event.preventDefault();
+      if (!rooms.length) return;
+      if (!current || current.id !== r.id) await openRoom(r.id);
+      if (current && current.id === r.id) roomSettingsScreen();
+    });
     b.addEventListener('click', () => {
       if (innerWidth <= 560 && current && current.id === r.id) { $('app').classList.toggle('show-side'); return; }
       openRoom(r.id);
@@ -1092,7 +1098,7 @@ async function loadMembers() {
   const revision = roomRevision;
   const [m, rl] = await Promise.all([
     sb.from('room_members').select('user_id, base_role, role_id, joined_at, profiles(display_name, avatar_url, banner_url, bio, accent_color)').eq('room_id', id),
-    sb.from('room_roles').select('*').eq('room_id', id).order('created_at')
+    sb.from('room_roles').select('*').eq('room_id', id).order('position', { ascending: false }).order('created_at')
   ]);
   if (!current || current.id !== id || roomRevision !== revision) return;
   members = (m.data || []).map((x) => ({ ...x, name: x.profiles ? x.profiles.display_name : 'Alguém' }));
@@ -1105,10 +1111,22 @@ async function loadMembers() {
 
 function myMember() { return members.find((x) => x.user_id === me.id); }
 function roleOf(m) { return m && m.role_id ? roles.find((r) => r.id === m.role_id) : null; }
+function isRoomAdmin(m) { return Boolean(m && (m.base_role === 'owner' || roleOf(m)?.can_admin)); }
+function rolePosition(m) { const role = roleOf(m); return role ? role.position : m?.base_role === 'moderator' ? 2147483647 : -2147483648; }
+function canManageRole(role) {
+  const mine = myMember();
+  return Boolean(mine && can('manage_roles') && (isRoomAdmin(mine) || (!role.can_admin && role.id !== mine.role_id && role.position < rolePosition(mine))));
+}
+function canAssignRole(role) {
+  if (!canManageRole(role)) return false;
+  if (isRoomAdmin(myMember())) return true;
+  return ![['can_kick', 'kick'], ['can_ban', 'ban'], ['can_delete_messages', 'delete_messages'], ['can_manage_channels', 'manage_channels']]
+    .some(([flag, permission]) => role[flag] && !can(permission));
+}
 function can(perm) {
   const m = myMember();
   if (!m) return false;
-  if (m.base_role === 'owner' || m.base_role === 'moderator') return true;
+  if (isRoomAdmin(m) || m.base_role === 'moderator') return true;
   const r = roleOf(m);
   if (!r) return false;
   return { kick: r.can_kick, ban: r.can_ban, manage_roles: r.can_manage_roles, delete_messages: r.can_delete_messages, manage_channels: r.can_manage_channels }[perm] || false;
@@ -1117,7 +1135,9 @@ function canActOn(target, perm) {
   const mine = myMember();
   if (!mine || !target || target.user_id === me.id || !can(perm)) return false;
   if (target.base_role === 'owner') return false;
-  return RANK[mine.base_role] > RANK[target.base_role] || target.base_role === 'member';
+  if (isRoomAdmin(mine)) return true;
+  if (isRoomAdmin(target) || target.base_role === 'moderator') return false;
+  return rolePosition(mine) > rolePosition(target);
 }
 function nameColor(m) { if (m && isPink(m.user_id)) return '#FF69B4'; const r = roleOf(m); return r ? r.color : null; }
 
@@ -1191,7 +1211,7 @@ function renderMembers() {
   const mods = online.filter((m) => m.base_role === 'moderator');
   groups.push(['Dono', owner], ['Moderadores', mods]);
   const rest = online.filter((m) => m.base_role === 'member');
-  for (const r of roles) groups.push([r.name, rest.filter((m) => m.role_id === r.id)]);
+  for (const r of roles) groups.push([`${r.icon ? r.icon + ' ' : ''}${r.name}`, rest.filter((m) => m.role_id === r.id)]);
   groups.push(['Online', rest.filter((m) => !m.role_id || !roles.some((r) => r.id === m.role_id))]);
   groups.push(['Offline', offline]);
   let idx = 0;
@@ -1258,20 +1278,30 @@ function memberMenu(anchor, userId, at) {
     const mod = [];
     if (canActOn(m, 'manage_roles')) {
       mod.push({ title: 'Cargo' });
-      for (const r of roles) {
-        mod.push({ label: (m.role_id === r.id ? '✓ ' : '') + r.name, swatch: r.color, onClick: () => doRpc('assign_role', { p_room: current.id, p_user: userId, p_role: r.id }, 'Cargo atualizado.') });
+      for (const r of roles.filter(canAssignRole)) {
+        mod.push({ label: (m.role_id === r.id ? '✓ ' : '') + r.name, swatch: r.color, onClick: async () => {
+          if (r.can_admin && m.role_id !== r.id && !(await confirmModal({ title: 'Conceder administração completa?', text: `${name} poderá excluir o servidor, transferir a posse e usar todos os poderes administrativos.`, confirm: 'Conceder', danger: true }))) return;
+          await doRpc('assign_role', { p_room: current.id, p_user: userId, p_role: r.id }, 'Cargo atualizado.');
+        } });
       }
       if (m.role_id) mod.push({ label: 'Remover cargo', onClick: () => doRpc('assign_role', { p_room: current.id, p_user: userId, p_role: null }, 'Cargo removido.') });
       if (!roles.length) mod.push({ label: 'Criar cargos…', onClick: rolesModal });
     }
     const mine = myMember();
-    if (mine && mine.base_role === 'owner' && userId !== me.id && !isDm(current)) {
+    if (isRoomAdmin(mine) && userId !== me.id && m.base_role !== 'owner' && !isDm(current)) {
       mod.push('sep');
       if (m.base_role === 'member') mod.push({ label: 'Tornar moderador', onClick: () => doRpc('set_moderator', { p_room: current.id, p_user: userId, p_value: true }, `${name} agora é moderador.`) });
       if (m.base_role === 'moderator') mod.push({ label: 'Remover moderador', onClick: () => doRpc('set_moderator', { p_room: current.id, p_user: userId, p_value: false }, 'Moderador removido.') });
       mod.push({ label: 'Passar a posse da sala', onClick: async () => {
-        if (await confirmModal({ title: 'Passar a posse', text: `${name} vira dono da sala e você vira moderador. Continuar?`, confirm: 'Passar posse', danger: true })) {
+        if (await confirmModal({ title: 'Passar a posse', text: `${name} vira dono da sala e o dono atual vira moderador. Continuar?`, confirm: 'Passar posse', danger: true })) {
           doRpc('transfer_ownership', { p_room: current.id, p_user: userId }, 'Posse transferida.');
+        }
+      } });
+    }
+    if (isRoomAdmin(mine) && mine.base_role !== 'owner' && userId === me.id && !isDm(current)) {
+      mod.push({ label: 'Assumir a posse da sala', danger: true, onClick: async () => {
+        if (await confirmModal({ title: 'Assumir a posse?', text: 'Você vira dono da sala e o dono atual vira moderador.', confirm: 'Assumir posse', danger: true })) {
+          await doRpc('transfer_ownership', { p_room: current.id, p_user: userId }, 'Posse transferida.');
         }
       } });
     }
@@ -2202,7 +2232,7 @@ function messageEl(m, prev) {
     body.append(img);
   }
   body.append(h('div', { class: 'reactions', 'data-rx': String(m.id), hidden: true }));
-  const row = h('div', { class: 'msg-row' + (cont ? ' cont' : '') + (mentionsMe(m.content) ? ' mentioned' : ''), 'data-mid': String(m.id) }, (() => { const av = avatarOf(m.user_id, name); av.dataset.uid = m.user_id; return av; })(), body);
+  const row = h('div', { class: 'msg-row' + (m.user_id === me.id ? ' mine' : '') + (cont ? ' cont' : '') + (mentionsMe(m.content) ? ' mentioned' : ''), 'data-mid': String(m.id) }, (() => { const av = avatarOf(m.user_id, name); av.dataset.uid = m.user_id; return av; })(), body);
   row.append(msgTools(m, row, false));
   const nameEl = row.querySelector('.msg-name');
   if (nameEl) { nameEl.style.cursor = 'pointer'; nameEl.addEventListener('click', () => memberMenu(nameEl, m.user_id)); }
@@ -3400,10 +3430,13 @@ function roomAvatar(r, cls) {
 
 function roomSettingsModal(start) { roomSettingsScreen(start || 'overview'); }
 
-function roomSettingsScreen(start = 'overview') {
+async function roomSettingsScreen(start = 'overview') {
   if (!current || isDm(current)) return;
+  const targetId = current.id;
+  await loadMembers();
+  if (!current || current.id !== targetId || isDm(current)) return;
   const mine = myMember();
-  const owner = Boolean(mine && mine.base_role === 'owner');
+  const owner = isRoomAdmin(mine);
   const sections = [];
   const mountPanel = (fn) => (body) => { configPane = body; Promise.resolve(fn()).catch(() => {}); };
 
@@ -3548,7 +3581,7 @@ function paintRoomMembers(body) {
       const role = roleOf(m);
       const b = h('button', { class: 'cfg-row cfg-member', type: 'button' },
         h('span', { class: 'cfg-member-who' }, avatarOf(m.user_id, m.name, '', true), h('b', { style: { color: nameColor(m) || '' } }, m.name)),
-        h('small', null, m.base_role === 'owner' ? 'Dono' : m.base_role === 'moderator' ? 'Moderador' : role ? role.name : 'Membro'));
+        h('small', null, m.base_role === 'owner' ? 'Dono' : m.base_role === 'moderator' ? 'Moderador' : role ? `${role.icon ? role.icon + ' ' : ''}${role.name}` : 'Membro'));
       b.addEventListener('click', () => memberMenu(b, m.user_id));
       return b;
     }));
@@ -3566,14 +3599,14 @@ function rolesModal() {
     list.innerHTML = '';
     if (!roles.length) list.append(h('p', { class: 'muted', style: { margin: 0 } }, 'Nenhum cargo ainda. Crie um para organizar a galera.'));
     for (const r of roles) {
-      const perms = [r.can_manage_channels && 'gerenciar canais', r.can_kick && 'expulsar', r.can_ban && 'banir', r.can_manage_roles && 'gerenciar cargos', r.can_delete_messages && 'apagar mensagens'].filter(Boolean);
+      const perms = [r.can_admin && 'administração completa', r.can_manage_channels && 'gerenciar canais', r.can_kick && 'expulsar', r.can_ban && 'banir', r.can_manage_roles && 'gerenciar cargos', r.can_delete_messages && 'apagar mensagens'].filter(Boolean);
       const count = members.filter((m) => m.role_id === r.id).length;
-      const edit = h('button', { class: 'btn secondary' }, 'Editar');
+      const edit = h('button', { class: 'btn secondary', disabled: !canManageRole(r) }, 'Editar');
       edit.addEventListener('click', () => roleEditModal(r));
       list.append(h('div', { class: 'list-item' },
         h('span', { class: 'swatch', style: { background: r.color, width: '16px', height: '16px' } }),
-        h('div', { class: 'grow' }, h('div', { class: 'title', style: { color: r.color } }, r.name),
-          h('div', { class: 'sub' }, `${count} ${count === 1 ? 'pessoa' : 'pessoas'} · ${perms.length ? perms.join(', ') : 'sem permissões extras'}`)),
+        h('div', { class: 'grow' }, h('div', { class: 'title', style: { color: r.color } }, `${r.icon ? r.icon + ' ' : ''}${r.name}`),
+          h('div', { class: 'sub' }, `Posição ${r.position} · ${count} ${count === 1 ? 'pessoa' : 'pessoas'} · ${perms.length ? perms.join(', ') : 'sem permissões extras'}`)),
         edit));
     }
   };
@@ -3589,6 +3622,9 @@ function rolesModal() {
 
 function roleEditModal(role) {
   const name = h('input', { maxlength: '32', value: role ? role.name : '', placeholder: 'Ex.: Veterano' });
+  const icon = h('input', { maxlength: '16', value: role?.icon || '', placeholder: 'Ex.: ⭐' });
+  const position = h('input', { type: 'number', min: '0', max: '1000000', step: '1', value: String(role?.position ?? 0) });
+  const admin = h('input', { type: 'checkbox', checked: Boolean(role?.can_admin), disabled: !isRoomAdmin(myMember()) });
   let color = role ? role.color : ROLE_COLORS[1];
   const row = h('div', { class: 'color-row' });
   const custom = h('input', { type: 'color', value: color, 'aria-label': 'Cor personalizada' });
@@ -3615,6 +3651,11 @@ function roleEditModal(role) {
   if (role) {
     const del = h('button', { class: 'btn danger', style: { marginRight: 'auto' } }, 'Apagar cargo');
     del.addEventListener('click', async () => {
+      const count = members.filter((m) => m.role_id === role.id).length;
+      const text = count
+        ? `${count} ${count === 1 ? 'pessoa perderá' : 'pessoas perderão'} este cargo e as permissões associadas. Elas continuarão na sala.`
+        : 'Ninguém possui este cargo. Essa ação não pode ser desfeita.';
+      if (!window.confirm(`Apagar ${role.name}?\n\n${text}`)) return;
       try { await rpc('delete_role', { p_role: role.id }); await loadMembers(); rolesModal(); toast('Cargo apagado.'); }
       catch (err) { toast(err.message); }
     });
@@ -3622,22 +3663,25 @@ function roleEditModal(role) {
   }
   openModal({
     title: role ? `Editar ${role.name}` : 'Novo cargo',
-    body: [field('Nome do cargo', name), h('div', { class: 'field' }, h('span', { class: 'label' }, 'Cor'), row),
+    body: [field('Nome do cargo', name), field('Ícone (opcional)', icon), field('Posição na hierarquia (maior fica acima)', position), h('div', { class: 'field' }, h('span', { class: 'label' }, 'Cor'), row),
+      h('label', { class: 'check' }, admin, 'Administração completa: todos os poderes, inclusive excluir o servidor e transferir sua posse.'),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Permissões'), h('div', { class: 'perm-grid' }, pk.el, pb.el, pm.el, pd.el, pc.el))],
     actions
   });
   save.addEventListener('click', async () => {
     if (!name.value.trim()) { toast('Dê um nome para o cargo.'); return; }
-    const args = { p_name: name.value.trim(), p_color: color, p_kick: pk.cb.checked, p_ban: pb.cb.checked, p_manage: pm.cb.checked, p_delete: pd.cb.checked };
+    const pos = Number(position.value);
+    if (!Number.isInteger(pos) || pos < 0 || pos > 1000000) { toast('Informe uma posição válida.'); return; }
+    if (admin.checked && !role?.can_admin && !window.confirm('Conceder administração completa?\n\nQuem tiver este cargo poderá excluir o servidor, transferir a posse e usar todos os poderes administrativos.')) return;
+    const args = { p_room: current.id, p_role: role?.id || null, p_name: name.value.trim(), p_color: color, p_icon: icon.value.trim(), p_position: pos, p_admin: admin.checked, p_kick: pk.cb.checked, p_ban: pb.cb.checked, p_manage: pm.cb.checked, p_delete: pd.cb.checked, p_channels: pc.cb.checked };
+    save.disabled = true;
     try {
-      let saved = role;
-      if (role) await rpc('update_role', { p_role: role.id, ...args });
-      else saved = await rpc('create_role', { p_room: current.id, ...args });
-      if (saved && saved.id && pc.cb.checked !== Boolean(role && role.can_manage_channels)) await rpc('set_role_channels', { p_role: saved.id, p_value: pc.cb.checked });
+      await rpc('save_role_v2', args);
       await loadMembers();
       rolesModal();
       toast(role ? 'Cargo salvo.' : 'Cargo criado.');
     } catch (err) { toast(err.message); }
+    finally { save.disabled = false; }
   });
 }
 
@@ -3667,7 +3711,7 @@ function profileCard(userId, name, m) {
   const st = statusOf(userId);
   const banner = h('div', { class: 'pcard-banner', style: { background: p.banner_url ? 'var(--bg-0)' : (p.accent_color || colorFor(userId)) } },
     p.banner_url ? h('img', { src: p.banner_url, alt: '', referrerpolicy: 'no-referrer' }) : null);
-  const role = m ? `${ROLE_LABEL[m.base_role]}${roleOf(m) ? ' · ' + roleOf(m).name : ''}` : null;
+  const role = m ? `${ROLE_LABEL[m.base_role]}${roleOf(m) ? ' · ' + (roleOf(m).icon ? roleOf(m).icon + ' ' : '') + roleOf(m).name : ''}` : null;
   return h('div', { class: 'pcard' },
     banner,
     h('div', { class: 'pcard-body' },

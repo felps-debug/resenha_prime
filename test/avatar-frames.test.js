@@ -16,15 +16,16 @@ function loadModule(file) {
 const { frameId, NONE, items, names, title, stageAt } = loadModule('src/frame-catalog.js');
 const { init, update, act } = loadModule('src/frame-universes.js');
 
-test('catálogo e atributos LiveKit usam os mesmos 30 IDs e a opção sem moldura', () => {
-  assert.equal(names.length + items.length, 31);
+test('catálogo e atributos LiveKit preservam os IDs e incluem Exu', () => {
+  assert.equal(names.length + items.length, 32);
   const titles = new Set();
-  for (let i = 0; i <= 30; i++) {
+  for (let i = 0; i <= 31; i++) {
     assert.equal(frameId(String(i)), i);
     titles.add(title(i));
   }
-  assert.equal(titles.size, 31);
-  for (const bad of [null, undefined, false, '', '-1', 31, 1.5, '3e0', '__proto__', {}])
+  assert.equal(titles.size, 32);
+  assert.equal(title(31), 'Exu');
+  for (const bad of [null, undefined, false, '', '-1', 32, 1.5, '3e0', '__proto__', {}])
     assert.equal(frameId(bad), NONE);
 });
 
